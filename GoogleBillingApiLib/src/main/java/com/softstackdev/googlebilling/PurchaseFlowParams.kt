@@ -13,12 +13,12 @@ internal fun buildPurchaseFlowParams(
     val offerToken = when (product.productType) {
         BillingClient.ProductType.SUBS -> {
             if (billingPeriod.isBlank()) return null
-            // The Shop's price map uses the first pricing phase and last offer for
-            // each period. Select the same offer rather than guessing from a plan ID.
-            product.subscriptionOfferDetails?.lastOrNull {
-                it.pricingPhases.pricingPhaseList.firstOrNull()?.billingPeriod
-                    ?.equals(billingPeriod, ignoreCase = true) == true
-            }?.offerToken?.takeIf { it.isNotBlank() } ?: return null
+            // Use the same offer selector as the Shop display so checkout uses the
+            // eligible trial offer token or falls back to the base plan.
+            selectSubscriptionOffer(product, billingPeriod)
+                ?.offerToken
+                ?.takeIf { it.isNotBlank() }
+                ?: return null
         }
         BillingClient.ProductType.INAPP -> {
             val offer = product.oneTimePurchaseOfferDetails ?: return null

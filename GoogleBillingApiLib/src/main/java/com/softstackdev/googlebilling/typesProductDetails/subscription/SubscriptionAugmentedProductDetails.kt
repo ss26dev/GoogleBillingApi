@@ -13,6 +13,7 @@ open class SubscriptionAugmentedProductDetails(productId: String, title: String,
 
     // key is one of P1W, P4W, P1M, P2M, P3M,P4M, P6M, P8M, P1Y
     var offers = mapOf<String, String>()
+    var subscriptionOffers = mapOf<String, SubscriptionOffer>()
     var selectedBillingPeriod = ""
 
     init {
