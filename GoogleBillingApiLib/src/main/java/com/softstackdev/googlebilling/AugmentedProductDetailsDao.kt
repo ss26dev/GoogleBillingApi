@@ -33,12 +33,9 @@ object AugmentedProductDetailsDao {
                 title = productDetails.title.replace(Regex(""" \(.*\)"""), "")
                 description = productDetails.description
                 if (this is SubscriptionAugmentedProductDetails && !productDetails.subscriptionOfferDetails.isNullOrEmpty()) {
-                    val subscriptionOffersList = productDetails.subscriptionOfferDetails!!.associate {
-                        val pricingPhase = it.pricingPhases.pricingPhaseList[0]
-                        Pair(pricingPhase.billingPeriod, pricingPhase.formattedPrice, )
-                    }
-
-                    this.offers = subscriptionOffersList
+                    val resolvedOffers = resolveSubscriptionOffers(productDetails)
+                    this.subscriptionOffers = resolvedOffers
+                    this.offers = resolvedOffers.mapValues { it.value.price }
                 } else {
                     price = productDetails.oneTimePurchaseOfferDetails?.formattedPrice ?: ""
                 }
