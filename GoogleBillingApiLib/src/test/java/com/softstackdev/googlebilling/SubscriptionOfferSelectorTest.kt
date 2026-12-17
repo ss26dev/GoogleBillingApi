@@ -180,6 +180,80 @@ class SubscriptionOfferSelectorTest {
     }
 
     @Test
+    fun excludesFreeTrialWithIntermediatePaidIntroPhaseAndFallsBackToBasePlan() {
+        val product = product(
+            """
+            {"productId":"subscription.pro.version","type":"subs","subscriptionOfferDetails":[
+              {"basePlanId":"annual-plan","offerId":"trial-then-intro","offerIdToken":"trial-intro-token","pricingPhases":[
+                {"billingPeriod":"P7D","formattedPrice":"Free","priceAmountMicros":0,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1M","formattedPrice":"€1.99","priceAmountMicros":1990000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1Y","formattedPrice":"€29.99","priceAmountMicros":29990000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]},
+              {"basePlanId":"annual-plan","offerIdToken":"base-year-token","pricingPhases":[
+                {"billingPeriod":"P1Y","formattedPrice":"€29.99","priceAmountMicros":29990000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]}]}
+            """
+        )
+
+        val offer = resolveSubscriptionOffers(product).getValue("P1Y")
+        assertEquals("base-year-token", offer.offerToken)
+        assertNull(offer.freeTrialPeriod)
+        assertFalse(offer.hasFreeTrial)
+
+        val params = buildPurchaseFlowParams(product, "p1y")!!
+        assertEquals("base-year-token", checkoutProduct(params).zzb())
+    }
+
+    @Test
+    fun prefersTwoPhaseFreeTrialOverThreePhaseTrialWithIntermediateIntro() {
+        val product = product(
+            """
+            {"productId":"subscription.pro.version","type":"subs","subscriptionOfferDetails":[
+              {"basePlanId":"annual-plan","offerId":"trial-then-intro","offerIdToken":"trial-intro-token","pricingPhases":[
+                {"billingPeriod":"P14D","formattedPrice":"Free","priceAmountMicros":0,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1M","formattedPrice":"€1.99","priceAmountMicros":1990000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1Y","formattedPrice":"€29.99","priceAmountMicros":29990000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]},
+              {"basePlanId":"annual-plan","offerId":"trial-7d","offerIdToken":"trial-7d-token","pricingPhases":[
+                {"billingPeriod":"P7D","formattedPrice":"Free","priceAmountMicros":0,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1Y","formattedPrice":"€29.99","priceAmountMicros":29990000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]}]}
+            """
+        )
+
+        val offer = resolveSubscriptionOffers(product).getValue("P1Y")
+        assertEquals("trial-7d-token", offer.offerToken)
+        assertEquals("P7D", offer.freeTrialPeriod)
+        assertTrue(offer.hasFreeTrial)
+    }
+
+    @Test
+    fun doesNotTreatThreePhaseOfferAsFreeTrialEvenWithoutBasePlan() {
+        val product = product(
+            """
+            {"productId":"subscription.pro.version","type":"subs","subscriptionOfferDetails":[
+              {"basePlanId":"annual-plan","offerId":"trial-then-intro","offerIdToken":"trial-intro-token","pricingPhases":[
+                {"billingPeriod":"P7D","formattedPrice":"Free","priceAmountMicros":0,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1M","formattedPrice":"€1.99","priceAmountMicros":1990000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1Y","formattedPrice":"€29.99","priceAmountMicros":29990000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]}]}
+            """
+        )
+
+        val offer = resolveSubscriptionOffers(product).getValue("P1Y")
+        assertEquals("trial-intro-token", offer.offerToken)
+        assertNull(offer.freeTrialPeriod)
+        assertFalse(offer.hasFreeTrial)
+    }
+
+    @Test
     fun daoUpdateDetailsPopulatesOffersAndSubscriptionOffers() {
         val details = SubscriptionAugmentedProductDetails(
             "subscription.pro.version",
