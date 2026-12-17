@@ -23,7 +23,7 @@ allprojects {
 * Add the latest version dependency to your module build.gradle
 ```
 dependencies {
-    implementation 'com.github.ss26dev:GoogleBillingApi:v3.3'
+    implementation 'com.github.ss26dev:GoogleBillingApi:v3.4'
 }
 ```
 
@@ -146,3 +146,20 @@ All 35 library tests, including 14 activity compatibility tests, cover normal
 checkout, legacy-framework fallback, invalid checkout/message intents, callbacks,
 retry and restored activity behavior. Use this published dependency for app
 releases; a local sibling override is for library development only.
+
+
+## Subscription free-trial offers (v3.4)
+
+`SubscriptionOffer` now exposes `offerToken`, `freeTrialPeriod`, `basePlanId`,
+`offerId`, and `hasFreeTrial`, populated in
+`SubscriptionAugmentedProductDetails.subscriptionOffers`.
+
+`SubscriptionOfferSelector` resolves each subscription period using a unified
+selection priority — preferring untagged eligible free-trial offers (longest
+trial duration first), then untagged base plans, then fallback offers — while
+retaining the recurring `price` and supporting single- or multi-cycle zero-price
+trial phases across offer display and checkout launch (`PurchaseFlowParams`).
+
+All 42 library tests cover checkout compatibility, callbacks, and
+subscription free-trial offer extraction, selection priority, and fallback
+behavior. Use this published dependency for app releases.
