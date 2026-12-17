@@ -233,7 +233,7 @@ class SubscriptionOfferSelectorTest {
     }
 
     @Test
-    fun doesNotTreatThreePhaseOfferAsFreeTrialEvenWithoutBasePlan() {
+    fun excludesThreePhaseOfferEvenWhenItIsTheOnlyCandidateForPeriod() {
         val product = product(
             """
             {"productId":"subscription.pro.version","type":"subs","subscriptionOfferDetails":[
@@ -247,10 +247,51 @@ class SubscriptionOfferSelectorTest {
             """
         )
 
-        val offer = resolveSubscriptionOffers(product).getValue("P1Y")
-        assertEquals("trial-intro-token", offer.offerToken)
-        assertNull(offer.freeTrialPeriod)
-        assertFalse(offer.hasFreeTrial)
+        assertTrue(resolveSubscriptionOffers(product).isEmpty())
+        assertNull(selectSubscriptionOffer(product, "p1y"))
+        assertNull(buildPurchaseFlowParams(product, "p1y"))
+    }
+
+    @Test
+    fun excludesThreePhaseOfferOnOnePeriodWhilePreservingOtherValidPeriods() {
+        val product = product(
+            """
+            {"productId":"subscription.pro.version","type":"subs","subscriptionOfferDetails":[
+              {"basePlanId":"monthly-plan","offerIdToken":"month-token","pricingPhases":[
+                {"billingPeriod":"P1M","formattedPrice":"€4.99","priceAmountMicros":4990000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]},
+              {"basePlanId":"annual-plan","offerId":"trial-then-intro","offerIdToken":"trial-intro-token","pricingPhases":[
+                {"billingPeriod":"P7D","formattedPrice":"Free","priceAmountMicros":0,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1M","formattedPrice":"€1.99","priceAmountMicros":1990000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1Y","formattedPrice":"€29.99","priceAmountMicros":29990000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]}]}
+            """
+        )
+
+        val resolved = resolveSubscriptionOffers(product)
+        assertEquals(setOf("P1M"), resolved.keys)
+        assertEquals("month-token", resolved.getValue("P1M").offerToken)
+        assertNull(buildPurchaseFlowParams(product, "p1y"))
+        assertEquals("month-token", checkoutProduct(buildPurchaseFlowParams(product, "p1m")!!).zzb())
+    }
+
+    @Test
+    fun excludesTwoPhasePaidIntroOfferWhenNoBasePlanExists() {
+        val product = product(
+            """
+            {"productId":"subscription.pro.version","type":"subs","subscriptionOfferDetails":[
+              {"basePlanId":"annual-plan","offerId":"intro-discount","offerIdToken":"intro-token","pricingPhases":[
+                {"billingPeriod":"P1M","formattedPrice":"€1.00","priceAmountMicros":1000000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1Y","formattedPrice":"€10.00","priceAmountMicros":10000000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]}]}
+            """
+        )
+
+        assertTrue(resolveSubscriptionOffers(product).isEmpty())
+        assertNull(buildPurchaseFlowParams(product, "p1y"))
     }
 
     @Test

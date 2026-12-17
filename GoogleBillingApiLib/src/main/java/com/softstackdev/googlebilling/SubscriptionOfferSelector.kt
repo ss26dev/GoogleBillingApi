@@ -16,15 +16,16 @@ private data class OfferCandidate(
 /**
  * Resolves the single best [SubscriptionOffer] per recurring billing period for [productDetails].
  * Prefers eligible direct 2-phase free-trial offers (free trial followed immediately by the
- * infinite recurring phase) over base plans and paid introductory offers, excluding offers with
- * intermediate phases from the trial flow, while keeping `price` as the post-trial recurring price.
+ * infinite recurring phase) over single-phase base plans, excluding multi-phase offers without
+ * a valid direct free trial (such as 3-phase trial+intro offers or undisclosed paid intro offers)
+ * from both the trial and regular checkout flows, while keeping `price` as the recurring price.
  */
 internal fun resolveSubscriptionOffers(productDetails: ProductDetails): Map<String, SubscriptionOffer> {
     val groupedCandidates = linkedMapOf<String, MutableList<OfferCandidate>>()
 
     productDetails.subscriptionOfferDetails.orEmpty().forEachIndexed { index, offerDetails ->
         val phases = offerDetails.pricingPhases.pricingPhaseList
-        if (phases.isEmpty()) return@forEachIndexed
+        if (phases.isEmpty() || phases.size > 2) return@forEachIndexed
 
         val recurringPhase = phases.lastOrNull {
             it.recurrenceMode == ProductDetails.RecurrenceMode.INFINITE_RECURRING
@@ -35,6 +36,7 @@ internal fun resolveSubscriptionOffers(productDetails: ProductDetails): Map<Stri
         if (recurringPeriod.isBlank() || recurringPrice.isBlank()) return@forEachIndexed
 
         val (freeTrialPeriod, trialDays) = extractFreeTrial(phases, recurringPhase)
+        if (phases.size > 1 && freeTrialPeriod == null) return@forEachIndexed
         val isBasePlan = offerDetails.offerId.isNullOrBlank() && phases.size == 1
 
         val candidate = OfferCandidate(
