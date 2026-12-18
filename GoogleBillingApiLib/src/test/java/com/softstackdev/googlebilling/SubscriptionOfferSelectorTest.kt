@@ -2,6 +2,8 @@ package com.softstackdev.googlebilling
 
 import com.android.billingclient.api.BillingFlowParams
 import com.android.billingclient.api.ProductDetails
+import com.android.billingclient.api.QueryProductDetailsResult
+import com.android.billingclient.api.UnfetchedProduct
 import com.softstackdev.googlebilling.typesProductDetails.subscription.SubscriptionAugmentedProductDetails
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -326,6 +328,142 @@ class SubscriptionOfferSelectorTest {
         assertEquals("P7D", details.subscriptionOffers.getValue("P1Y").freeTrialPeriod)
         assertEquals("trial-year-token", details.subscriptionOffers.getValue("P1Y").offerToken)
         assertNotNull(details.originalProductDetails)
+    }
+
+    @Test
+    fun unfetchedSubscriptionInvalidatesCachedTrialOffersWhilePreservingEntitlements() {
+        val details = SubscriptionAugmentedProductDetails(
+            "subscription.pro.version",
+            "Pro",
+            "All features"
+        )
+        val initialProduct = product(
+            """
+            {"productId":"subscription.pro.version","type":"subs","title":"Pro (Map Coordinates)","description":"All features","subscriptionOfferDetails":[
+              {"basePlanId":"annual-plan","offerId":"trial-7d","offerIdToken":"trial-year-token","pricingPhases":[
+                {"billingPeriod":"P7D","formattedPrice":"Free","priceAmountMicros":0,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1Y","formattedPrice":"€24.00","priceAmountMicros":24000000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]}]}
+            """
+        )
+
+        applyProductDetailsResult(QueryProductDetailsResult.create(listOf(initialProduct), emptyList()))
+        assertEquals("P7D", details.subscriptionOffers.getValue("P1Y").freeTrialPeriod)
+
+        details.selectedBillingPeriod = "p1y"
+        details.playStorePurchased(true, "purchase-tok-1", "GPA.1234")
+
+        val unfetched = UnfetchedProduct.fromJson(
+            """{"productId":"subscription.pro.version","type":"subs","statusCode":3}"""
+        )
+        applyProductDetailsResult(QueryProductDetailsResult.create(emptyList(), listOf(unfetched)))
+
+        assertTrue(details.offers.isEmpty())
+        assertTrue(details.subscriptionOffers.isEmpty())
+        assertNull(details.originalProductDetails)
+        assertTrue(details.isPurchased)
+        assertEquals("purchase-tok-1", details.purchaseToken)
+        assertEquals("GPA.1234", details.orderId)
+        assertEquals("p1y", details.selectedBillingPeriod)
+    }
+
+    @Test
+    fun unfetchedSubscriptionClearsOffersForUnpurchasedProductWhileKeepingFetchedSibling() {
+        val pro = SubscriptionAugmentedProductDetails("subscription.pro.version", "Pro", "All")
+        val ads = SubscriptionAugmentedProductDetails("subscription.remove.ads", "No Ads", "Ad-free")
+
+        val proInitial = product(
+            """
+            {"productId":"subscription.pro.version","type":"subs","subscriptionOfferDetails":[
+              {"basePlanId":"annual-plan","offerId":"trial-7d","offerIdToken":"trial-year-token","pricingPhases":[
+                {"billingPeriod":"P7D","formattedPrice":"Free","priceAmountMicros":0,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1Y","formattedPrice":"€24.00","priceAmountMicros":24000000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]}]}
+            """
+        )
+        val adsFetched = product(
+            """
+            {"productId":"subscription.remove.ads","type":"subs","subscriptionOfferDetails":[
+              {"basePlanId":"annual-plan","offerIdToken":"ads-year-token","pricingPhases":[
+                {"billingPeriod":"P1Y","formattedPrice":"€9.99","priceAmountMicros":9990000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]}]}
+            """
+        )
+
+        applyProductDetailsResult(
+            QueryProductDetailsResult.create(listOf(proInitial, adsFetched), emptyList())
+        )
+        assertEquals("P7D", pro.subscriptionOffers.getValue("P1Y").freeTrialPeriod)
+
+        val unfetchedPro = UnfetchedProduct.fromJson(
+            """{"productId":"subscription.pro.version","type":"subs","statusCode":2}"""
+        )
+        applyProductDetailsResult(
+            QueryProductDetailsResult.create(listOf(adsFetched), listOf(unfetchedPro))
+        )
+
+        assertTrue(pro.offers.isEmpty())
+        assertTrue(pro.subscriptionOffers.isEmpty())
+        assertNull(pro.originalProductDetails)
+        assertEquals(mapOf("P1Y" to "€9.99"), ads.offers)
+        assertEquals("ads-year-token", ads.subscriptionOffers.getValue("P1Y").offerToken)
+    }
+
+    @Test
+    fun fetchedSubscriptionWithEmptyOfferListClearsStaleTrialOffers() {
+        val details = SubscriptionAugmentedProductDetails("subscription.pro.version", "Pro", "All")
+        val initialProduct = product(
+            """
+            {"productId":"subscription.pro.version","type":"subs","subscriptionOfferDetails":[
+              {"basePlanId":"annual-plan","offerId":"trial-7d","offerIdToken":"trial-year-token","pricingPhases":[
+                {"billingPeriod":"P7D","formattedPrice":"Free","priceAmountMicros":0,
+                 "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+                {"billingPeriod":"P1Y","formattedPrice":"€24.00","priceAmountMicros":24000000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]}]}
+            """
+        )
+        applyProductDetailsResult(QueryProductDetailsResult.create(listOf(initialProduct), emptyList()))
+        assertEquals("P7D", details.subscriptionOffers.getValue("P1Y").freeTrialPeriod)
+
+        val emptyOffersProduct = product(
+            """{"productId":"subscription.pro.version","type":"subs","subscriptionOfferDetails":[]}"""
+        )
+        applyProductDetailsResult(QueryProductDetailsResult.create(listOf(emptyOffersProduct), emptyList()))
+
+        assertTrue(details.offers.isEmpty())
+        assertTrue(details.subscriptionOffers.isEmpty())
+    }
+
+    @Test
+    fun fetchedDetailsTakePrecedenceIfProductAlsoListedUnfetchedAndInAppUnfetchedIgnored() {
+        val details = SubscriptionAugmentedProductDetails("subscription.pro.version", "Pro", "All")
+        val fetched = product(
+            """
+            {"productId":"subscription.pro.version","type":"subs","subscriptionOfferDetails":[
+              {"basePlanId":"annual-plan","offerIdToken":"base-year-token","pricingPhases":[
+                {"billingPeriod":"P1Y","formattedPrice":"€24.00","priceAmountMicros":24000000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]}]}
+            """
+        )
+        val duplicateUnfetched = UnfetchedProduct.fromJson(
+            """{"productId":"subscription.pro.version","type":"subs","statusCode":3}"""
+        )
+        val wrongTypeUnfetched = UnfetchedProduct.fromJson(
+            """{"productId":"subscription.pro.version","type":"inapp","statusCode":2}"""
+        )
+
+        applyProductDetailsResult(
+            QueryProductDetailsResult.create(listOf(fetched), listOf(duplicateUnfetched))
+        )
+        assertEquals(mapOf("P1Y" to "€24.00"), details.offers)
+        assertEquals("base-year-token", details.subscriptionOffers.getValue("P1Y").offerToken)
+
+        applyProductDetailsResult(
+            QueryProductDetailsResult.create(emptyList(), listOf(wrongTypeUnfetched))
+        )
+        assertEquals(mapOf("P1Y" to "€24.00"), details.offers)
     }
 
     private fun product(json: String): ProductDetails =

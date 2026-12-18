@@ -1,8 +1,10 @@
 package com.softstackdev.googlebilling
 
 import androidx.lifecycle.MutableLiveData
+import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.ProductDetails
 import com.android.billingclient.api.Purchase
+import com.android.billingclient.api.UnfetchedProduct
 import com.softstackdev.googlebilling.BillingDependency.localProductDetails
 import com.softstackdev.googlebilling.typesProductDetails.AugmentedProductDetails
 import com.softstackdev.googlebilling.typesProductDetails.CreditConsumableAugmentedProductDetails
@@ -25,15 +27,39 @@ object AugmentedProductDetailsDao {
         augmentedProductDetailsList.add(augmentedProductDetails)
     }
 
-    fun updateDetails(productDetailsListPlayStore: List<ProductDetails>) {
+    @JvmOverloads
+    fun updateDetails(
+        productDetailsListPlayStore: List<ProductDetails>,
+        unfetchedProductList: List<UnfetchedProduct> = emptyList()
+    ) {
+        val fetchedProductIds = productDetailsListPlayStore.mapTo(mutableSetOf()) { it.productId }
+
+        unfetchedProductList.forEach { unfetched ->
+            if (unfetched.productId in fetchedProductIds) return@forEach
+            if (!unfetched.productType.equals(BillingClient.ProductType.SUBS, ignoreCase = true)) {
+                return@forEach
+            }
+            augmentedProductDetailsList.find { it.productId == unfetched.productId }?.apply {
+                if (this is SubscriptionAugmentedProductDetails) {
+                    offers = emptyMap()
+                    subscriptionOffers = emptyMap()
+                    originalProductDetails = null
+                }
+            }
+        }
+
         productDetailsListPlayStore.forEach { productDetails ->
             augmentedProductDetailsList.find { it.productId == productDetails.productId }?.apply {
 
                 // title= "MGRS (Map Coordinates)" -> title= "MGRS"
                 title = productDetails.title.replace(Regex(""" \(.*\)"""), "")
                 description = productDetails.description
-                if (this is SubscriptionAugmentedProductDetails && !productDetails.subscriptionOfferDetails.isNullOrEmpty()) {
-                    val resolvedOffers = resolveSubscriptionOffers(productDetails)
+                if (this is SubscriptionAugmentedProductDetails) {
+                    val resolvedOffers = if (!productDetails.subscriptionOfferDetails.isNullOrEmpty()) {
+                        resolveSubscriptionOffers(productDetails)
+                    } else {
+                        emptyMap()
+                    }
                     this.subscriptionOffers = resolvedOffers
                     this.offers = resolvedOffers.mapValues { it.value.price }
                 } else {

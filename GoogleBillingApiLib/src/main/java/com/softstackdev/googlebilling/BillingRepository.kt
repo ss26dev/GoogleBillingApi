@@ -170,13 +170,11 @@ class BillingRepository private constructor(private var application: Application
     ) {
         when (billingResult.responseCode) {
             BillingClient.BillingResponseCode.OK -> {
-                queryProductDetailsResult.productDetailsList.let {
-                    getCoroutineScope().launch {
-                        try {
-                            AugmentedProductDetailsDao.updateDetails(it)
-                        } finally {
-                            markLoadResponseReceived("product details")
-                        }
+                getCoroutineScope().launch {
+                    try {
+                        applyProductDetailsResult(queryProductDetailsResult)
+                    } finally {
+                        markLoadResponseReceived("product details")
                     }
                 }
             }
@@ -584,4 +582,15 @@ class BillingRepository private constructor(private var application: Application
     init {
         instantiateAndConnectToPlayBillingService()
     }
+}
+
+internal fun applyProductDetailsResult(queryProductDetailsResult: QueryProductDetailsResult) {
+    val unfetchedProducts = queryProductDetailsResult.unfetchedProductList
+    if (unfetchedProducts.isNotEmpty()) {
+        Log.w(BillingRepository.TAG, "onProductDetailsResponse unfetched=$unfetchedProducts")
+    }
+    AugmentedProductDetailsDao.updateDetails(
+        queryProductDetailsResult.productDetailsList,
+        unfetchedProducts
+    )
 }
