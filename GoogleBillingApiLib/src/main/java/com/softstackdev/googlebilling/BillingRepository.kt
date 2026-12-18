@@ -369,52 +369,40 @@ class BillingRepository private constructor(private var application: Application
             return true
         }
 
-        val originalProductDetails = augmentedProductDetails.originalProductDetails
-        val unavailable = when {
-            activity.isFinishing || activity.isDestroyed -> CheckoutReason.ACTIVITY_UNAVAILABLE
-            originalProductDetails == null -> CheckoutReason.PRODUCT_UNAVAILABLE
-            else -> null
-        }
-        if (unavailable != null || originalProductDetails == null) {
-            Log.w(TAG, "Checkout rejected: $unavailable")
-            checkoutTracker.reject(attempt, unavailable ?: CheckoutReason.PRODUCT_UNAVAILABLE)
+        if (activity.isFinishing || activity.isDestroyed) {
+            Log.w(TAG, "Checkout rejected: ${CheckoutReason.ACTIVITY_UNAVAILABLE}")
+            checkoutTracker.reject(attempt, CheckoutReason.ACTIVITY_UNAVAILABLE)
             return false
         }
-        val params = try {
-            buildPurchaseFlowParams(originalProductDetails, billingPeriod, augmentedProductDetails.purchaseToken)
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "Checkout parameter construction failed")
-            null
-        }
-        if (params == null) {
-            Log.w(TAG, "Checkout rejected: no valid offer for selected billing period")
-            checkoutTracker.reject(attempt, CheckoutReason.OFFER_UNAVAILABLE)
-            return false
+        val initial = when (val resolved = resolveCheckoutParams(augmentedProductDetails, billingPeriod)) {
+            is CheckoutParamsResolution.Rejected -> {
+                Log.w(TAG, "Checkout rejected: ${resolved.reason}")
+                checkoutTracker.reject(attempt, resolved.reason)
+                return false
+            }
+            is CheckoutParamsResolution.Ready -> resolved
         }
 
         // launchBillingFlow must run on main, including after reconnecting.
         checkoutScope.launch {
-            try {
-                if (!playStoreBillingClient.isReady) {
-                    connectToPlayBillingService()
-                    delay(2000)
-                }
-                if (activity.isFinishing || activity.isDestroyed) {
-                    Log.w(TAG, "Checkout Activity became unavailable before launch")
-                    checkoutTracker.reject(attempt, CheckoutReason.ACTIVITY_UNAVAILABLE)
-                } else {
-                    val result = playStoreBillingClient.launchBillingFlow(activity, params)
-                    checkoutTracker.launchResult(attempt, result.responseCode)
-                    if (result.responseCode == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED) {
-                        queryPurchasesAsync()
+            executeCheckoutLaunch(
+                checkoutTracker = checkoutTracker,
+                attempt = attempt,
+                ensureReady = {
+                    if (!playStoreBillingClient.isReady) {
+                        connectToPlayBillingService()
+                        delay(2000)
                     }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Checkout launch failed: ${e.javaClass.simpleName}")
-                checkoutTracker.reject(attempt, CheckoutReason.LAUNCH_EXCEPTION)
-            }
+                },
+                isActivityUnavailable = { activity.isFinishing || activity.isDestroyed },
+                revalidate = {
+                    revalidateCheckoutParams(augmentedProductDetails, billingPeriod, initial.snapshot)
+                },
+                launchBillingFlow = { params ->
+                    playStoreBillingClient.launchBillingFlow(activity, params)
+                },
+                onAlreadyOwned = { queryPurchasesAsync() }
+            )
         }
         return true
     }
@@ -593,4 +581,41 @@ internal fun applyProductDetailsResult(queryProductDetailsResult: QueryProductDe
         queryProductDetailsResult.productDetailsList,
         unfetchedProducts
     )
+}
+
+internal suspend fun executeCheckoutLaunch(
+    checkoutTracker: CheckoutTracker,
+    attempt: CheckoutTracker.Attempt,
+    ensureReady: suspend () -> Unit,
+    isActivityUnavailable: () -> Boolean,
+    revalidate: () -> CheckoutParamsResolution,
+    launchBillingFlow: (BillingFlowParams) -> BillingResult,
+    onAlreadyOwned: () -> Unit
+) {
+    try {
+        ensureReady()
+        if (isActivityUnavailable()) {
+            Log.w(BillingRepository.TAG, "Checkout Activity became unavailable before launch")
+            checkoutTracker.reject(attempt, CheckoutReason.ACTIVITY_UNAVAILABLE)
+            return
+        }
+        when (val revalidated = revalidate()) {
+            is CheckoutParamsResolution.Rejected -> {
+                Log.w(BillingRepository.TAG, "Checkout rejected after revalidation: ${revalidated.reason}")
+                checkoutTracker.reject(attempt, revalidated.reason)
+            }
+            is CheckoutParamsResolution.Ready -> {
+                val result = launchBillingFlow(revalidated.params)
+                checkoutTracker.launchResult(attempt, result.responseCode)
+                if (result.responseCode == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED) {
+                    onAlreadyOwned()
+                }
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(BillingRepository.TAG, "Checkout launch failed: ${e.javaClass.simpleName}")
+        checkoutTracker.reject(attempt, CheckoutReason.LAUNCH_EXCEPTION)
+    }
 }

@@ -1,10 +1,14 @@
 package com.softstackdev.googlebilling
 
+import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingFlowParams
+import com.android.billingclient.api.BillingResult
 import com.android.billingclient.api.ProductDetails
 import com.android.billingclient.api.QueryProductDetailsResult
 import com.android.billingclient.api.UnfetchedProduct
+import com.softstackdev.googlebilling.typesProductDetails.AugmentedProductDetails
 import com.softstackdev.googlebilling.typesProductDetails.subscription.SubscriptionAugmentedProductDetails
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -465,6 +469,171 @@ class SubscriptionOfferSelectorTest {
         )
         assertEquals(mapOf("P1Y" to "€24.00"), details.offers)
     }
+
+    @Test
+    fun revalidateCheckoutParamsSucceedsWhenOfferUnchangedAfterRefresh() = runBlocking {
+        val details = SubscriptionAugmentedProductDetails("subscription.pro.version", "Pro", "All")
+        val initialProduct = subscriptionWithTrial(trialPeriod = "P7D", price = "€24.00", priceMicros = 24000000)
+        applyProductDetailsResult(QueryProductDetailsResult.create(listOf(initialProduct), emptyList()))
+
+        val initial = resolveCheckoutParams(details, "p1y") as CheckoutParamsResolution.Ready
+        val events = mutableListOf<CheckoutEvent>()
+        val tracker = CheckoutTracker()
+        val attempt = tracker.begin("subscription.pro.version", "p1y") { events += it }!!
+        var launchedToken: String? = null
+
+        executeCheckoutLaunch(
+            checkoutTracker = tracker,
+            attempt = attempt,
+            ensureReady = {
+                val refreshedProduct = subscriptionWithTrial(trialPeriod = "P7D", price = "€24.00", priceMicros = 24000000)
+                applyProductDetailsResult(QueryProductDetailsResult.create(listOf(refreshedProduct), emptyList()))
+            },
+            isActivityUnavailable = { false },
+            revalidate = { revalidateCheckoutParams(details, "p1y", initial.snapshot) },
+            launchBillingFlow = { params ->
+                launchedToken = checkoutProduct(params).zzb()
+                BillingResult.newBuilder().setResponseCode(BillingClient.BillingResponseCode.OK).build()
+            },
+            onAlreadyOwned = {}
+        )
+
+        assertEquals("trial-year-token", launchedToken)
+        assertEquals(1, events.size)
+        assertEquals(CheckoutStatus.LAUNCHED, events.single().status)
+    }
+
+    @Test
+    fun revalidateCheckoutParamsRejectsWhenSubscriptionBecomesUnfetchedDuringWait() = runBlocking {
+        val details = SubscriptionAugmentedProductDetails("subscription.pro.version", "Pro", "All")
+        val initialProduct = subscriptionWithTrial(trialPeriod = "P7D", price = "€24.00", priceMicros = 24000000)
+        applyProductDetailsResult(QueryProductDetailsResult.create(listOf(initialProduct), emptyList()))
+
+        val initial = resolveCheckoutParams(details, "p1y") as CheckoutParamsResolution.Ready
+        val events = mutableListOf<CheckoutEvent>()
+        val tracker = CheckoutTracker()
+        val attempt = tracker.begin("subscription.pro.version", "p1y") { events += it }!!
+        var launchCalled = false
+
+        executeCheckoutLaunch(
+            checkoutTracker = tracker,
+            attempt = attempt,
+            ensureReady = {
+                val unfetched = UnfetchedProduct.fromJson(
+                    """{"productId":"subscription.pro.version","type":"subs","statusCode":3}"""
+                )
+                applyProductDetailsResult(QueryProductDetailsResult.create(emptyList(), listOf(unfetched)))
+            },
+            isActivityUnavailable = { false },
+            revalidate = { revalidateCheckoutParams(details, "p1y", initial.snapshot) },
+            launchBillingFlow = {
+                launchCalled = true
+                BillingResult.newBuilder().setResponseCode(BillingClient.BillingResponseCode.OK).build()
+            },
+            onAlreadyOwned = {}
+        )
+
+        assertFalse(launchCalled)
+        assertEquals(1, events.size)
+        assertEquals(CheckoutStatus.FAILED, events.single().status)
+        assertEquals(CheckoutStage.LAUNCH, events.single().stage)
+        assertEquals(CheckoutReason.PRODUCT_UNAVAILABLE, events.single().reason)
+        assertNotNull(tracker.begin("subscription.pro.version", "p1y") {})
+    }
+
+    @Test
+    fun revalidateCheckoutParamsRejectsWhenTrialOfferDisappearsOrChangesDuringWait() = runBlocking {
+        val details = SubscriptionAugmentedProductDetails("subscription.pro.version", "Pro", "All")
+        val baseOnly = product(
+            """
+            {"productId":"subscription.pro.version","type":"subs","subscriptionOfferDetails":[
+              {"basePlanId":"annual-plan","offerIdToken":"base-year-token","pricingPhases":[
+                {"billingPeriod":"P1Y","formattedPrice":"€24.00","priceAmountMicros":24000000,
+                 "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]}]}
+            """
+        )
+        val cases = listOf(
+            baseOnly,
+            subscriptionWithTrial(trialPeriod = "P3D", price = "€24.00", priceMicros = 24000000),
+            subscriptionWithTrial(trialPeriod = "P7D", price = "€29.99", priceMicros = 29990000)
+        )
+
+        cases.forEach { mutatedProduct ->
+            val initialProduct = subscriptionWithTrial(trialPeriod = "P7D", price = "€24.00", priceMicros = 24000000)
+            applyProductDetailsResult(QueryProductDetailsResult.create(listOf(initialProduct), emptyList()))
+            val initial = resolveCheckoutParams(details, "p1y") as CheckoutParamsResolution.Ready
+
+            val events = mutableListOf<CheckoutEvent>()
+            val tracker = CheckoutTracker()
+            val attempt = tracker.begin("subscription.pro.version", "p1y") { events += it }!!
+            var launchCalled = false
+
+            executeCheckoutLaunch(
+                checkoutTracker = tracker,
+                attempt = attempt,
+                ensureReady = {
+                    applyProductDetailsResult(QueryProductDetailsResult.create(listOf(mutatedProduct), emptyList()))
+                },
+                isActivityUnavailable = { false },
+                revalidate = { revalidateCheckoutParams(details, "p1y", initial.snapshot) },
+                launchBillingFlow = {
+                    launchCalled = true
+                    BillingResult.newBuilder().setResponseCode(BillingClient.BillingResponseCode.OK).build()
+                },
+                onAlreadyOwned = {}
+            )
+
+            assertFalse(launchCalled)
+            assertEquals(CheckoutStatus.FAILED, events.single().status)
+            assertEquals(CheckoutStage.LAUNCH, events.single().stage)
+            assertEquals(CheckoutReason.OFFER_UNAVAILABLE, events.single().reason)
+        }
+    }
+
+    @Test
+    fun revalidateCheckoutParamsHandlesOneTimeProductChangesAndUnfetched() {
+        val oneTime = object : AugmentedProductDetails("inapp.credits.pack", "Credits", "") {}
+        val initialInApp = product(
+            """
+            {"productId":"inapp.credits.pack","type":"inapp","oneTimePurchaseOfferDetails":{
+              "formattedPrice":"€1.99","priceAmountMicros":1990000,"priceCurrencyCode":"EUR",
+              "offerIdToken":"inapp-tok-1"}}
+            """
+        )
+        applyProductDetailsResult(QueryProductDetailsResult.create(listOf(initialInApp), emptyList()))
+        val initial = resolveCheckoutParams(oneTime, "") as CheckoutParamsResolution.Ready
+
+        assertTrue(revalidateCheckoutParams(oneTime, "", initial.snapshot) is CheckoutParamsResolution.Ready)
+
+        val repricedInApp = product(
+            """
+            {"productId":"inapp.credits.pack","type":"inapp","oneTimePurchaseOfferDetails":{
+              "formattedPrice":"€2.99","priceAmountMicros":2990000,"priceCurrencyCode":"EUR",
+              "offerIdToken":"inapp-tok-1"}}
+            """
+        )
+        applyProductDetailsResult(QueryProductDetailsResult.create(listOf(repricedInApp), emptyList()))
+        val changed = revalidateCheckoutParams(oneTime, "", initial.snapshot)
+        assertEquals(CheckoutParamsResolution.Rejected(CheckoutReason.OFFER_UNAVAILABLE), changed)
+
+        oneTime.originalProductDetails = null
+        val missing = revalidateCheckoutParams(oneTime, "", initial.snapshot)
+        assertEquals(CheckoutParamsResolution.Rejected(CheckoutReason.PRODUCT_UNAVAILABLE), missing)
+    }
+
+    private fun subscriptionWithTrial(trialPeriod: String, price: String, priceMicros: Long) = product(
+        """
+        {"productId":"subscription.pro.version","type":"subs","subscriptionOfferDetails":[
+          {"basePlanId":"annual-plan","offerIdToken":"base-year-token","pricingPhases":[
+            {"billingPeriod":"P1Y","formattedPrice":"$price","priceAmountMicros":$priceMicros,
+             "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]},
+          {"basePlanId":"annual-plan","offerId":"trial-offer","offerIdToken":"trial-year-token","pricingPhases":[
+            {"billingPeriod":"$trialPeriod","formattedPrice":"Free","priceAmountMicros":0,
+             "priceCurrencyCode":"EUR","recurrenceMode":2,"billingCycleCount":1},
+            {"billingPeriod":"P1Y","formattedPrice":"$price","priceAmountMicros":$priceMicros,
+             "priceCurrencyCode":"EUR","recurrenceMode":1,"billingCycleCount":0}]}]}
+        """
+    )
 
     private fun product(json: String): ProductDetails =
         ProductDetails::class.java.getDeclaredConstructor(String::class.java).let {

@@ -25,6 +25,7 @@ abstract class AugmentedProductDetails {
     lateinit var product: QueryProductDetailsParams.Product
 
     var price = ""
+    @Volatile
     var originalProductDetails: ProductDetails? = null
 
     var isPurchased = false

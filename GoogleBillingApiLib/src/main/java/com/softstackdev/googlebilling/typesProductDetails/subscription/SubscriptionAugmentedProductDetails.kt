@@ -12,7 +12,9 @@ import com.softstackdev.googlebilling.typesProductDetails.AugmentedProductDetail
 open class SubscriptionAugmentedProductDetails(productId: String, title: String, description: String) : AugmentedProductDetails(productId, title, description) {
 
     // key is one of P1W, P4W, P1M, P2M, P3M,P4M, P6M, P8M, P1Y
+    @Volatile
     var offers = mapOf<String, String>()
+    @Volatile
     var subscriptionOffers = mapOf<String, SubscriptionOffer>()
     var selectedBillingPeriod = ""
 
